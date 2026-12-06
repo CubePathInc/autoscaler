@@ -98,10 +98,28 @@ func (n *cubePathNodeGroup) ForceDeleteNodes(nodes []*apiv1.Node) error {
 	return cloudprovider.ErrNotImplemented
 }
 
+// DecreaseTargetSize lowers desired_nodes in the API to cancel a scale-up that was never
+// fulfilled: the autoscaler calls it when the pool's target stays above the nodes that
+// registered. It used to change only the copy in memory, which the next Refresh replaced
+// with the API's value, so the difference never went away and the autoscaler skipped every
+// iteration ("Some node group target size was fixed"), scaling neither up nor down.
+// It never removes a worker: a target below the workers the API lists is refused (the API
+// would destroy the newest ones to reach it); those go through DeleteNodes.
 func (n *cubePathNodeGroup) DecreaseTargetSize(delta int) error {
+	if delta >= 0 {
+		return fmt.Errorf("size decrease must be negative, have: %d", delta)
+	}
 	targetSize := n.nodePool.DesiredNodes + delta
 	if targetSize < n.nodePool.MinNodes {
 		return fmt.Errorf("size decrease too small: current %d desired %d min %d", n.nodePool.DesiredNodes, targetSize, n.nodePool.MinNodes)
+	}
+	if workers := len(n.nodePool.Nodes); targetSize < workers {
+		return fmt.Errorf("size decrease would delete existing nodes: pool %s has %d workers, desired %d", n.nodePool.UUID, workers, targetSize)
+	}
+
+	klog.V(2).Infof("Decreasing target size of node pool %s from %d to %d", n.nodePool.UUID, n.nodePool.DesiredNodes, targetSize)
+	if err := n.manager.client.ScaleNodePool(n.nodePool.UUID, targetSize); err != nil {
+		return fmt.Errorf("failed to decrease target size of node pool %s: %v", n.nodePool.UUID, err)
 	}
 	n.nodePool.DesiredNodes = targetSize
 	return nil
