@@ -259,3 +259,47 @@ func TestRefreshBusyIsAnErrorAndKeepsPools(t *testing.T) {
 		t.Fatalf("pools must be kept on a busy listing, got %+v", m.nodePools)
 	}
 }
+
+// A request that outlasts the client timeout is a plain error: not busy, not retried.
+func TestRequestTimeoutIsAPlainErrorAndNotRetried(t *testing.T) {
+	fastRetry(t)
+	var mu sync.Mutex
+	hits := 0
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	c := newAPIClient(srv.URL, "token", "cluster-1")
+	if c.httpClient.Timeout != apiRequestTimeout {
+		t.Fatalf("want the client timeout %v, got %v", apiRequestTimeout, c.httpClient.Timeout)
+	}
+	c.httpClient.Timeout = 30 * time.Millisecond
+	m := &cubePathManager{client: c}
+	g := &cubePathNodeGroup{manager: m, nodePool: &NodePool{UUID: "pool-1", DesiredNodes: 2, MinNodes: 1, MaxNodes: 6}}
+
+	start := time.Now()
+	err := g.IncreaseSize(1)
+	if err == nil || errors.Is(err, errAPIBusy) {
+		t.Fatalf("want a plain timeout error, got %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatalf("returned too late: %v", time.Since(start))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("a timeout must not be retried: want 1 request, got %d", hits)
+	}
+	if g.nodePool.DesiredNodes != 2 {
+		t.Fatalf("desired must not change: want 2, got %d", g.nodePool.DesiredNodes)
+	}
+}

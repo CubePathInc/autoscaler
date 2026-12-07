@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"k8s.io/klog/v2"
 )
@@ -31,6 +32,10 @@ import (
 // (a worker removal or addition, for instance). Nothing was done, so it is an error for every
 // call; callers recognise it with errors.Is and decide whether to retry.
 var errAPIBusy = errors.New("cubepath API busy (409)")
+
+// apiRequestTimeout bounds one request, so a hung connection cannot outlive the retry windows
+// of DeleteNodes and IncreaseSize. A timeout is a plain error, not errAPIBusy: it is not retried.
+const apiRequestTimeout = 30 * time.Second
 
 type NodePool struct {
 	UUID         string   `json:"uuid"`
@@ -72,7 +77,7 @@ func newAPIClient(baseURL, token, clusterID string) *apiClient {
 		baseURL:    baseURL,
 		token:      token,
 		clusterID:  clusterID,
-		httpClient: &http.Client{},
+		httpClient: &http.Client{Timeout: apiRequestTimeout},
 	}
 }
 
