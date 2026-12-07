@@ -19,12 +19,18 @@ package cubepath
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 
 	"k8s.io/klog/v2"
 )
+
+// errAPIBusy is what the API answers with a 409: the cluster has another task running
+// (a worker removal or addition, for instance). Nothing was done, so it is an error for every
+// call; callers recognise it with errors.Is and decide whether to retry.
+var errAPIBusy = errors.New("cubepath API busy (409)")
 
 type NodePool struct {
 	UUID         string   `json:"uuid"`
@@ -103,8 +109,8 @@ func (c *apiClient) do(method, path string, body interface{}) ([]byte, error) {
 	}
 
 	if resp.StatusCode == 409 {
-		klog.V(2).Infof("API returned 409 (busy), will retry next cycle: %s", string(respBody))
-		return nil, nil
+		klog.V(2).Infof("API returned 409 (busy): %s", string(respBody))
+		return nil, fmt.Errorf("%w: %s", errAPIBusy, string(respBody))
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

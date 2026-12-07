@@ -68,7 +68,7 @@ func (m *cubePathManager) Refresh() error {
 
 	pools, err := m.client.ListNodePools()
 	if err != nil {
-		return fmt.Errorf("failed to list node pools: %v", err)
+		return fmt.Errorf("failed to list node pools: %w", err)
 	}
 
 	m.nodePools = make([]*NodePool, 0, len(pools))

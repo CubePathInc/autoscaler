@@ -17,9 +17,11 @@ limitations under the License.
 package cubepath
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,6 +31,36 @@ import (
 	"k8s.io/klog/v2"
 	schedulerframework "k8s.io/kubernetes/pkg/scheduler/framework"
 )
+
+// How long a call keeps retrying while the API answers 409 (another task running on the
+// cluster) before giving up and returning the error to the autoscaler core.
+//
+// DeleteNodes runs in a goroutine of the core's deletion batcher, so waiting there does not
+// hold up the main loop; when it returns an error the core removes the ToBeDeleted taint
+// (delete_in_batch.go: CleanUpAndRecordFailedScaleDownEvent) and the node is a candidate again.
+// IncreaseSize runs in the main loop, but an error puts the group in scale-up backoff for
+// 5 minutes at least (--initial-node-group-backoff-duration), so it is worth waiting longer.
+var (
+	busyPollInterval  = 5 * time.Second
+	deleteBusyWindow  = 30 * time.Second // per node
+	scaleUpBusyWindow = 60 * time.Second
+)
+
+// retryWhileBusy runs op, repeating it every busyPollInterval while it fails with errAPIBusy,
+// for at most window. Any other result, success or error, is returned at once.
+func retryWhileBusy(window time.Duration, op func() error) error {
+	deadline := time.Now().Add(window)
+	for {
+		err := op()
+		if err == nil || !errors.Is(err, errAPIBusy) {
+			return err
+		}
+		if time.Now().Add(busyPollInterval).After(deadline) {
+			return err
+		}
+		time.Sleep(busyPollInterval)
+	}
+}
 
 type cubePathNodeGroup struct {
 	manager  *cubePathManager
@@ -58,9 +90,11 @@ func (n *cubePathNodeGroup) IncreaseSize(delta int) error {
 	}
 
 	klog.V(4).Infof("Scaling node pool %s to %d", n.nodePool.UUID, targetSize)
-	err := n.manager.client.ScaleNodePool(n.nodePool.UUID, targetSize)
+	err := retryWhileBusy(scaleUpBusyWindow, func() error {
+		return n.manager.client.ScaleNodePool(n.nodePool.UUID, targetSize)
+	})
 	if err != nil {
-		return fmt.Errorf("failed to scale node pool %s: %v", n.nodePool.UUID, err)
+		return fmt.Errorf("failed to scale node pool %s: %w", n.nodePool.UUID, err)
 	}
 
 	n.nodePool.DesiredNodes = targetSize
@@ -84,9 +118,11 @@ func (n *cubePathNodeGroup) DeleteNodes(nodes []*apiv1.Node) error {
 		}
 
 		klog.V(4).Infof("Deleting node %s (VPS %d) from pool %s", node.Name, vpsID, n.nodePool.UUID)
-		err = n.manager.client.DeleteNode(n.nodePool.UUID, vpsID)
+		err = retryWhileBusy(deleteBusyWindow, func() error {
+			return n.manager.client.DeleteNode(n.nodePool.UUID, vpsID)
+		})
 		if err != nil {
-			return fmt.Errorf("failed to delete node %s: %v", nodeID, err)
+			return fmt.Errorf("failed to delete node %s: %w", nodeID, err)
 		}
 
 		n.nodePool.DesiredNodes--
@@ -119,7 +155,7 @@ func (n *cubePathNodeGroup) DecreaseTargetSize(delta int) error {
 
 	klog.V(2).Infof("Decreasing target size of node pool %s from %d to %d", n.nodePool.UUID, n.nodePool.DesiredNodes, targetSize)
 	if err := n.manager.client.ScaleNodePool(n.nodePool.UUID, targetSize); err != nil {
-		return fmt.Errorf("failed to decrease target size of node pool %s: %v", n.nodePool.UUID, err)
+		return fmt.Errorf("failed to decrease target size of node pool %s: %w", n.nodePool.UUID, err)
 	}
 	n.nodePool.DesiredNodes = targetSize
 	return nil
