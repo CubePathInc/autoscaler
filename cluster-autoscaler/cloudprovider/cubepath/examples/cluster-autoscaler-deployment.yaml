@@ -47,9 +47,11 @@ spec:
             limits:
               cpu: 100m
               memory: 300Mi
----
+# Optional, only with --expander=priority. Uncomment this block together with the flag,
+# including the leading "---" line, so the file has no empty YAML document meanwhile.
+# ---
 # The keys are priorities (higher wins); the values are regular expressions matched against
-# the node group id, which is the UUID of the node pool. It must be in kube-system.
+# the node group id, which is the UUID of the node pool (not its name). It must be in kube-system.
 # apiVersion: v1
 # kind: ConfigMap
 # metadata:
