@@ -25,6 +25,10 @@ spec:
             - --stderrthreshold=info
             - --skip-nodes-with-local-storage=false
             - --skip-nodes-with-system-pods=false
+            # With a normal pool as base and a spot pool to grow, prefer the spot one and fall
+            # back to the normal one when spot has no capacity. Uncomment the flag and the
+            # ConfigMap at the end of this file. (The price expander does not work here.)
+            # - --expander=priority
           env:
             - name: CUBEPATH_API_TOKEN
               valueFrom:
@@ -43,3 +47,17 @@ spec:
             limits:
               cpu: 100m
               memory: 300Mi
+---
+# The keys are priorities (higher wins); the values are regular expressions matched against
+# the node group id, which is the UUID of the node pool. It must be in kube-system.
+# apiVersion: v1
+# kind: ConfigMap
+# metadata:
+#   name: cluster-autoscaler-priority-expander
+#   namespace: kube-system
+# data:
+#   priorities: |-
+#     10:
+#       - <uuid of the normal pool>
+#     50:
+#       - <uuid of the spot pool>
