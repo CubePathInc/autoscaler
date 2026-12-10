@@ -19,12 +19,13 @@ package cubepath
 import (
 	"encoding/json"
 	"io"
-	apiv1 "k8s.io/api/core/v1"
-	"k8s.io/autoscaler/cluster-autoscaler/cloudprovider"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+
+	apiv1 "k8s.io/api/core/v1"
+	"k8s.io/autoscaler/cluster-autoscaler/cloudprovider"
 )
 
 type recordedRequest struct {
@@ -238,5 +239,77 @@ func TestNodesHealthySpotWorkerHasNoError(t *testing.T) {
 	inst := nodesOf(t, Plan{Spot: true}, Worker{VPSID: 8, VPSStatus: "running", K8sStatus: "ready"})
 	if inst[0].Status.ErrorInfo != nil || inst[0].Status.State != cloudprovider.InstanceRunning {
 		t.Fatalf("got %+v", inst[0].Status)
+	}
+}
+
+func TestTemplateNodeInfoCopiesEveryTaintEffect(t *testing.T) {
+	g := &cubePathNodeGroup{nodePool: &NodePool{UUID: "p", Plan: Plan{Name: "gp.small"}, Taints: []Taint{
+		{Key: "a", Value: "x", Effect: "NoSchedule"},
+		{Key: "b", Value: "", Effect: "PreferNoSchedule"},
+		{Key: "c", Effect: "NoExecute"},
+	}}}
+	info, err := g.TemplateNodeInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []apiv1.Taint{
+		{Key: "a", Value: "x", Effect: apiv1.TaintEffectNoSchedule},
+		{Key: "b", Effect: apiv1.TaintEffectPreferNoSchedule},
+		{Key: "c", Effect: apiv1.TaintEffectNoExecute},
+	}
+	got := info.Node().Spec.Taints
+	if len(got) != len(want) {
+		t.Fatalf("taints: %+v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("taint %d: want %+v got %+v", i, want[i], got[i])
+		}
+	}
+}
+
+// The field names of the API contract: a wrong json tag would leave Spot=false or drop the
+// labels and taints without any other test noticing, as those build the structs in Go.
+func TestListNodePoolsDecodesSpotLabelsAndTaints(t *testing.T) {
+	body := `[{"uuid":"pool-s","name":"spot","desired_nodes":2,"min_nodes":0,"max_nodes":5,"auto_scale":true,
+		"plan":{"id":9,"name":"gp.small.spot","ram":4096,"cpu":2,"storage":40,"price_per_hour":0.01,"spot":true},
+		"labels":{"cubepath.com/capacity-type":"spot"},
+		"taints":[{"key":"spot","value":"true","effect":"NoSchedule"},{"key":"x","value":"","effect":"NoExecute"}],
+		"nodes":[{"vps_id":7,"vps_name":"w","vps_status":"failed","k8s_status":"pending","node_name":""}]}]`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	pools, err := newAPIClient(srv.URL, "token", "cluster-1").ListNodePools()
+	if err != nil || len(pools) != 1 {
+		t.Fatalf("list: %v %v", pools, err)
+	}
+	p := pools[0]
+	if !p.Plan.Spot || p.Labels["cubepath.com/capacity-type"] != "spot" {
+		t.Fatalf("spot or labels not decoded: %+v", p)
+	}
+	if len(p.Taints) != 2 || p.Taints[0] != (Taint{Key: "spot", Value: "true", Effect: "NoSchedule"}) || p.Taints[1].Effect != "NoExecute" {
+		t.Fatalf("taints not decoded: %+v", p.Taints)
+	}
+	if p.Nodes[0].VPSStatus != "failed" {
+		t.Fatalf("worker not decoded: %+v", p.Nodes[0])
+	}
+}
+
+// A failed spot worker reaches DeleteNodes as a node made up by the core, with only the
+// ProviderID; the DELETE must go to that VPS.
+func TestDeleteNodesAcceptsFailedWorkerFromProviderID(t *testing.T) {
+	api := &fakeAPI{desired: 2, workers: 2}
+	_, g := newTestGroup(t, api)
+	node := &apiv1.Node{Spec: apiv1.NodeSpec{ProviderID: providerIDPrefix + "7"}}
+	node.Name = "spot-7"
+	if err := g.DeleteNodes([]*apiv1.Node{node}); err != nil {
+		t.Fatalf("DeleteNodes: %v", err)
+	}
+	api.mu.Lock()
+	defer api.mu.Unlock()
+	last := api.requests[len(api.requests)-1]
+	if last.method != http.MethodDelete || last.path != "/kubernetes/cluster-1/node-pools/pool-1/nodes/7" {
+		t.Fatalf("unexpected request: %+v", last)
 	}
 }
