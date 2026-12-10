@@ -22,6 +22,41 @@ The CubePath cloud provider for the Kubernetes Cluster Autoscaler scales worker 
 3. When nodes are underutilized, it removes individual nodes via the delete endpoint.
 4. Nodes are matched by provider ID (`cubepath://<vps_id>`) or by node name.
 
+## Node templates, labels and taints
+
+To decide which pool to grow, the autoscaler builds a node template for each pool. The template copies the `labels` and
+`taints` of the pool as the API returns them, adds the `node.kubernetes.io/instance-type` label with the plan name, and
+takes CPU, memory and storage from the plan. A pending pod with a matching `nodeSelector` or toleration therefore makes
+the right pool grow.
+
+## Spot pools
+
+A pool whose plan is spot (`Plan.Spot`, from the plan returned by the API) can run out of capacity. When a worker of a
+spot pool has the VPS status `failed`, the autoscaler reports it as a failed creation of class `OutOfResources` with the
+code `SPOT_CAPACITY_UNAVAILABLE`. The core then backs the node group off and deletes the node. Failed workers of
+non-spot pools are not reported this way.
+
+To fall back to another pool while the spot pool is backed off, use the priority expander. The `price` expander does not
+work with this provider. Run the autoscaler with `--expander=priority` and create the ConfigMap
+`cluster-autoscaler-priority-expander` in `kube-system`. Its keys are priorities (higher wins) and its values are regular
+expressions matched against the node group id, which is the UUID of the node pool (not its name):
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cluster-autoscaler-priority-expander
+  namespace: kube-system
+data:
+  priorities: |-
+    10:
+      - <uuid of the normal pool>
+    50:
+      - <uuid of the spot pool>
+```
+
+See `examples/cluster-autoscaler-deployment.yaml` for the flag and the ConfigMap.
+
 ## Deployment
 
 See the [examples](examples/) directory for Kubernetes manifests.
