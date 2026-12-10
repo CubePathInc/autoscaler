@@ -46,6 +46,16 @@ type NodePool struct {
 	MaxNodes     int      `json:"max_nodes"`
 	AutoScale    bool     `json:"auto_scale"`
 	Nodes        []Worker `json:"nodes"`
+	// Labels and Taints of the pool: the autoscaler copies them to the node template so a
+	// pod with a matching nodeSelector or toleration makes the right pool grow.
+	Labels map[string]string `json:"labels"`
+	Taints []Taint           `json:"taints"`
+}
+
+type Taint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Effect string `json:"effect"`
 }
 
 type Plan struct {
@@ -55,6 +65,7 @@ type Plan struct {
 	CPU          int     `json:"cpu"`
 	Storage      int     `json:"storage"`
 	PricePerHour float64 `json:"price_per_hour"`
+	Spot         bool    `json:"spot"`
 }
 
 type Worker struct {

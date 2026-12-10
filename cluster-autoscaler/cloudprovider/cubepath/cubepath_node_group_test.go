@@ -19,6 +19,8 @@ package cubepath
 import (
 	"encoding/json"
 	"io"
+	apiv1 "k8s.io/api/core/v1"
+	"k8s.io/autoscaler/cluster-autoscaler/cloudprovider"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -158,5 +160,83 @@ func TestDecreaseTargetSizeKeepsTargetOnAPIError(t *testing.T) {
 	}
 	if size, _ := g.TargetSize(); size != 4 {
 		t.Fatalf("target size: want 4 unchanged, got %d", size)
+	}
+}
+
+func TestTemplateNodeInfoCopiesPoolLabelsAndTaints(t *testing.T) {
+	g := &cubePathNodeGroup{nodePool: &NodePool{
+		UUID: "pool-1",
+		Plan: Plan{Name: "gp.small.spot", CPU: 2, RAM: 4096, Storage: 40, Spot: true},
+		Labels: map[string]string{
+			"cubepath.com/capacity-type": "spot",
+			"team":                       "a",
+			apiv1.LabelInstanceType:      "pool-tries-to-override",
+		},
+		Taints: []Taint{{Key: "spot", Value: "true", Effect: "NoSchedule"}},
+	}}
+	info, err := g.TemplateNodeInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := info.Node()
+	if node.Labels["cubepath.com/capacity-type"] != "spot" || node.Labels["team"] != "a" {
+		t.Fatalf("labels not copied: %v", node.Labels)
+	}
+	if node.Labels[apiv1.LabelInstanceType] != "gp.small.spot" {
+		t.Fatalf("instance-type must stay the plan name, got %q", node.Labels[apiv1.LabelInstanceType])
+	}
+	if len(node.Spec.Taints) != 1 || node.Spec.Taints[0].Key != "spot" || node.Spec.Taints[0].Value != "true" || node.Spec.Taints[0].Effect != apiv1.TaintEffectNoSchedule {
+		t.Fatalf("taints not copied: %+v", node.Spec.Taints)
+	}
+}
+
+func TestTemplateNodeInfoWithoutLabelsOrTaints(t *testing.T) {
+	g := &cubePathNodeGroup{nodePool: &NodePool{UUID: "p", Plan: Plan{Name: "gp.small"}}}
+	info, err := g.TemplateNodeInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(info.Node().Labels) != 1 || len(info.Node().Spec.Taints) != 0 {
+		t.Fatalf("unexpected: %v %v", info.Node().Labels, info.Node().Spec.Taints)
+	}
+}
+
+func nodesOf(t *testing.T, plan Plan, workers ...Worker) []cloudprovider.Instance {
+	t.Helper()
+	g := &cubePathNodeGroup{nodePool: &NodePool{UUID: "p", Plan: plan, Nodes: workers}}
+	inst, err := g.Nodes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inst
+}
+
+func TestNodesFailedSpotWorkerIsOutOfResources(t *testing.T) {
+	inst := nodesOf(t, Plan{Spot: true}, Worker{VPSID: 7, VPSStatus: "failed", K8sStatus: "pending"})
+	st := inst[0].Status
+	if st.State != cloudprovider.InstanceCreating || st.ErrorInfo == nil {
+		t.Fatalf("want creating with error info, got %+v", st)
+	}
+	e := st.ErrorInfo
+	if e.ErrorClass != cloudprovider.OutOfResourcesErrorClass || e.ErrorCode != "SPOT_CAPACITY_UNAVAILABLE" ||
+		e.ErrorMessage != "CubePath could not create the spot server: no spot capacity" {
+		t.Fatalf("wrong error info: %+v", e)
+	}
+	if inst[0].Id != providerIDPrefix+"7" {
+		t.Fatalf("wrong id %q", inst[0].Id)
+	}
+}
+
+func TestNodesFailedNonSpotWorkerUnchanged(t *testing.T) {
+	inst := nodesOf(t, Plan{Spot: false}, Worker{VPSID: 7, VPSStatus: "failed", K8sStatus: "pending"})
+	if inst[0].Status.ErrorInfo != nil || inst[0].Status.State != cloudprovider.InstanceCreating {
+		t.Fatalf("non-spot failure must be as before, got %+v", inst[0].Status)
+	}
+}
+
+func TestNodesHealthySpotWorkerHasNoError(t *testing.T) {
+	inst := nodesOf(t, Plan{Spot: true}, Worker{VPSID: 8, VPSStatus: "running", K8sStatus: "ready"})
+	if inst[0].Status.ErrorInfo != nil || inst[0].Status.State != cloudprovider.InstanceRunning {
+		t.Fatalf("got %+v", inst[0].Status)
 	}
 }

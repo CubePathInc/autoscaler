@@ -174,20 +174,28 @@ func (n *cubePathNodeGroup) Nodes() ([]cloudprovider.Instance, error) {
 	for _, worker := range n.nodePool.Nodes {
 		instances = append(instances, cloudprovider.Instance{
 			Id:     providerIDPrefix + strconv.Itoa(worker.VPSID),
-			Status: toInstanceStatus(worker.K8sStatus),
+			Status: toInstanceStatus(worker, n.nodePool.Plan),
 		})
 	}
 	return instances, nil
 }
 
 func (n *cubePathNodeGroup) TemplateNodeInfo() (*schedulerframework.NodeInfo, error) {
+	labels := make(map[string]string, len(n.nodePool.Labels)+1)
+	for k, v := range n.nodePool.Labels {
+		labels[k] = v
+	}
+	labels[apiv1.LabelInstanceType] = n.nodePool.Plan.Name
+	var taints []apiv1.Taint
+	for _, t := range n.nodePool.Taints {
+		taints = append(taints, apiv1.Taint{Key: t.Key, Value: t.Value, Effect: apiv1.TaintEffect(t.Effect)})
+	}
 	node := apiv1.Node{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: fmt.Sprintf("cubepath-%s-template", n.nodePool.UUID),
-			Labels: map[string]string{
-				apiv1.LabelInstanceType: n.nodePool.Plan.Name,
-			},
+			Name:   fmt.Sprintf("cubepath-%s-template", n.nodePool.UUID),
+			Labels: labels,
 		},
+		Spec: apiv1.NodeSpec{Taints: taints},
 		Status: apiv1.NodeStatus{
 			Capacity: apiv1.ResourceList{
 				apiv1.ResourcePods:             *resource.NewQuantity(110, resource.DecimalSI),
@@ -226,9 +234,25 @@ func (n *cubePathNodeGroup) GetOptions(defaults config.NodeGroupAutoscalingOptio
 	return nil, cloudprovider.ErrNotImplemented
 }
 
-func toInstanceStatus(k8sStatus string) *cloudprovider.InstanceStatus {
+// spotCapacityUnavailableCode is the ErrorCode of a spot worker whose server could not be
+// created because there was no spot capacity.
+const spotCapacityUnavailableCode = "SPOT_CAPACITY_UNAVAILABLE"
+
+func toInstanceStatus(worker Worker, plan Plan) *cloudprovider.InstanceStatus {
 	st := &cloudprovider.InstanceStatus{}
-	switch k8sStatus {
+	// A spot worker whose VPS failed had no room to be created. Reporting it as a failed
+	// creation makes the core back the group off (with --expander=priority the next
+	// scale-up goes to another pool) and delete the node. Non-spot failures are unchanged.
+	if worker.VPSStatus == "failed" && plan.Spot {
+		st.State = cloudprovider.InstanceCreating
+		st.ErrorInfo = &cloudprovider.InstanceErrorInfo{
+			ErrorClass:   cloudprovider.OutOfResourcesErrorClass,
+			ErrorCode:    spotCapacityUnavailableCode,
+			ErrorMessage: "CubePath could not create the spot server: no spot capacity",
+		}
+		return st
+	}
+	switch worker.K8sStatus {
 	case "ready":
 		st.State = cloudprovider.InstanceRunning
 	case "pending", "provisioning", "joining":
