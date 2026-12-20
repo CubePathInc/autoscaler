@@ -2,6 +2,8 @@ module k8s.io/autoscaler/cluster-autoscaler
 
 go 1.22.12
 
+toolchain go1.27.5
+
 require (
 	cloud.google.com/go/compute/metadata v0.3.0
 	github.com/Azure/azure-sdk-for-go v68.0.0+incompatible

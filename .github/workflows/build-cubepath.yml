@@ -9,6 +9,8 @@ on:
     paths:
       - "cluster-autoscaler/cloudprovider/cubepath/**"
       - "cluster-autoscaler/main.go"
+      - "cluster-autoscaler/Dockerfile.cubepath"
+      - "cluster-autoscaler/go.mod"
       - ".github/workflows/build-cubepath.yml"
 
 env:
