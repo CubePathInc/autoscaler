@@ -15,6 +15,14 @@ The CubePath cloud provider for the Kubernetes Cluster Autoscaler scales worker 
 | `CUBEPATH_CLUSTER_UUID` | Yes | UUID of the Kubernetes cluster |
 | `CUBEPATH_API_URL` | No | API base URL (default: `https://api.cubepath.com`) |
 
+### Using a token limited to projects
+
+If you mount the token by hand (a Secret you create yourself, outside a cluster that CubePath manages), create it limited to the project of the cluster, with the Kubernetes scopes only, in the API tokens page. The autoscaler calls only the routes of the cluster it serves (`GET` and `PATCH` of its node pools and `DELETE` of one node), all of them inside that project, so a limited token is enough and leaks nothing about other projects. A token created by a project collaborator is limited to projects too; its creator needs the Responsable (admin) level in the project of the cluster, because scaling a pool is an admin action there.
+
+The token of a cluster that CubePath manages for you is already tied to its cluster and is not affected.
+
+If the project of the cluster is not in the token, or the creator no longer has access to it, the API answers 404 (not found) for the cluster: the same answer as for a cluster that does not exist, so check the projects of the token before looking for another cause.
+
 ## How It Works
 
 1. The autoscaler periodically fetches node pools from the CubePath API.
