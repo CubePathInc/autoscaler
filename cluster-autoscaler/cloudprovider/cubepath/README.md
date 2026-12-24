@@ -17,7 +17,7 @@ The CubePath cloud provider for the Kubernetes Cluster Autoscaler scales worker 
 
 ### Using a token limited to projects
 
-If you mount the token by hand (a Secret you create yourself, outside a cluster that CubePath manages), create it limited to the project of the cluster, with the Kubernetes scopes only, in the API tokens page. The autoscaler calls only the routes of the cluster it serves (`GET` and `PATCH` of its node pools and `DELETE` of one node), all of them inside that project, so a limited token is enough and leaks nothing about other projects. A token created by a project collaborator is limited to projects too; its creator needs the Responsable (admin) level in the project of the cluster, because scaling a pool is an admin action there.
+If you mount the token by hand (a Secret you create yourself, outside a cluster that CubePath manages), create it limited to the project of the cluster, with the Kubernetes scopes only, in the API tokens page. The autoscaler calls only the routes of the cluster it serves (`GET` and `PATCH` of its node pools and `DELETE` of one node), all of them inside that project, so a limited token is enough and leaks nothing about other projects. A token created by a project collaborator is limited to projects too; its creator needs the Project lead (admin) level in the project of the cluster, because scaling a pool is an admin action there.
 
 The token of a cluster that CubePath manages for you is already tied to its cluster and is not affected.
 
